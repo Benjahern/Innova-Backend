@@ -101,6 +101,17 @@ func setupRoutes(e *echo.Echo, h *Handlers, jwtMw *middleware.JWTMiddleware) {
 	api.PUT("/company", h.Company.UpdateCompany)
 	api.POST("/company/logo", h.Company.UploadLogo)
 
+	// Weekly schedules (company-scoped; admin/manager only)
+	weeklySchedules := api.Group("/weekly-schedules")
+	weeklySchedules.POST("", h.WeeklySchedule.Create)
+	weeklySchedules.GET("", h.WeeklySchedule.List)
+	weeklySchedules.GET("/:id", h.WeeklySchedule.GetByID)
+	weeklySchedules.POST("/:id/assignments", h.WeeklySchedule.AddAssignment)
+	weeklySchedules.PUT("/:id/assignments/:assignmentId", h.WeeklySchedule.UpdateAssignment)
+	weeklySchedules.DELETE("/:id/assignments/:assignmentId", h.WeeklySchedule.DeleteAssignment)
+	weeklySchedules.POST("/:id/validate", h.WeeklySchedule.Validate)
+	weeklySchedules.POST("/:id/publish", h.WeeklySchedule.Publish)
+
 	// Super-admin routes (bypass company scoping)
 	admin := e.Group("/api/v1/admin")
 	admin.Use(jwtMw.JWTAuth())

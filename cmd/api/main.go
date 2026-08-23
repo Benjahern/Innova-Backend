@@ -21,14 +21,15 @@ import (
 )
 
 type Handlers struct {
-	Auth       *handlers.AuthHandler
-	Attendance *handlers.AttendanceHandler
-	User       *handlers.UserHandler
-	Dashboard  *handlers.DashboardHandler
-	Branch     *handlers.BranchHandler
-	Shift      *handlers.ShiftHandler
-	Admin      *handlers.AdminHandler
-	Company    *handlers.CompanyHandler
+	Auth           *handlers.AuthHandler
+	Attendance     *handlers.AttendanceHandler
+	User           *handlers.UserHandler
+	Dashboard      *handlers.DashboardHandler
+	Branch         *handlers.BranchHandler
+	Shift          *handlers.ShiftHandler
+	Admin          *handlers.AdminHandler
+	Company        *handlers.CompanyHandler
+	WeeklySchedule *handlers.WeeklyScheduleHandler
 }
 
 func main() {
@@ -66,29 +67,33 @@ func main() {
 	userShiftRepo := repository.NewUserShiftRepository(database)
 	patternRepo := repository.NewPatternRepository(database)
 	refreshTokenRepo := repository.NewRefreshTokenRepository(database)
-	weeklyHoursRepo := repository.NewWeeklyHoursRepository(database)
-	monthlyArrearsRepo := repository.NewMonthlyArrearsRepository(database)
 	branchRepo := repository.NewBranchRepository(database)
 	adminUserRepo := repository.NewAdminUserRepository(database)
+	weeklyScheduleRepo := repository.NewWeeklyScheduleRepository(database)
+	planningRepo := repository.NewPlanningRepository(database)
 
 	// Initialize services
 	authService := services.NewAuthService(userRepo, refreshTokenRepo, cfg)
-	patternService := services.NewPatternService(patternRepo, shiftRepo, userShiftRepo)
-	attendanceService := services.NewAttendanceService(attendanceRepo, companyRepo, userRepo, patternService)
+	planningService := services.NewPlanningService(planningRepo)
+	dashboardWeeklyAggregationService := services.NewDashboardWeeklyAggregationService(planningRepo, attendanceRepo, companyRepo)
+	attendanceService := services.NewAttendanceService(attendanceRepo, companyRepo, userRepo, planningService)
+	attendanceAuditService := services.NewAttendanceAuditService(planningService, attendanceRepo, companyRepo)
 	userService := services.NewUserService(userRepo, shiftRepo, userShiftRepo)
-	dashboardService := services.NewDashboardService(attendanceRepo, weeklyHoursRepo, monthlyArrearsRepo, userRepo, companyRepo)
+	dashboardService := services.NewDashboardService(dashboardWeeklyAggregationService)
 	adminService := services.NewAdminService(companyRepo, userRepo, branchRepo, adminUserRepo)
+	weeklyScheduleService := services.NewWeeklyScheduleService(weeklyScheduleRepo)
 
 	// Initialize handlers
 	h := &Handlers{
-		Auth:       handlers.NewAuthHandler(authService),
-		Attendance: handlers.NewAttendanceHandler(attendanceService, patternService, userRepo, shiftRepo, userShiftRepo),
-		User:       handlers.NewUserHandler(userService, cfg.JWTSecret),
-		Dashboard:  handlers.NewDashboardHandler(dashboardService),
-		Branch:     handlers.NewBranchHandler(branchRepo),
-		Shift:      handlers.NewShiftHandler(shiftRepo, patternRepo),
-		Admin:      handlers.NewAdminHandler(adminService, companyRepo, cfg.JWTSecret),
-		Company:    handlers.NewCompanyHandler(companyRepo),
+		Auth:           handlers.NewAuthHandler(authService),
+		Attendance:     handlers.NewAttendanceHandler(attendanceService, attendanceAuditService, userRepo),
+		User:           handlers.NewUserHandler(userService, cfg.JWTSecret),
+		Dashboard:      handlers.NewDashboardHandler(dashboardService),
+		Branch:         handlers.NewBranchHandler(branchRepo),
+		Shift:          handlers.NewShiftHandler(shiftRepo, patternRepo),
+		Admin:          handlers.NewAdminHandler(adminService, companyRepo, cfg.JWTSecret),
+		Company:        handlers.NewCompanyHandler(companyRepo),
+		WeeklySchedule: handlers.NewWeeklyScheduleHandler(weeklyScheduleService),
 	}
 
 	// JWT middleware
