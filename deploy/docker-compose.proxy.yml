@@ -1,0 +1,30 @@
+name: innova-proxy
+
+# Levantar DESPUÉS de los stacks de backend y frontend (ambos ya deben estar
+# corriendo en la red "innova" — ver DEPLOYMENT.md, sección de HTTPS). Caddy
+# reintenta la conexión a "backend"/"frontend" automáticamente si arranca
+# antes que ellos, pero no hay necesidad de depender de eso.
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: innova-caddy
+    restart: unless-stopped
+    environment:
+      DOMAIN: "${DOMAIN:?DOMAIN es obligatoria - tu dominio real (ej. app.tuempresa.cl), con un registro DNS A apuntando a la IP pública de este servidor}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - innova
+
+networks:
+  innova:
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:

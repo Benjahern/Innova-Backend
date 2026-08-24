@@ -1,0 +1,22 @@
+# Reverse proxy con HTTPS automático (Let's Encrypt) para el stack de Innova.
+# Requiere: DOMAIN apuntando por DNS (registro A) a la IP pública de este
+# servidor, y los puertos 80/443 abiertos hacia afuera. Caddy obtiene y
+# renueva el certificado solo, sin configuración adicional.
+#
+# {$DOMAIN} lo inyecta docker-compose.proxy.yml desde la variable de entorno
+# DOMAIN — no hardcodear un dominio acá.
+
+{$DOMAIN} {
+	# /health y /api/* van al backend
+	handle /health {
+		reverse_proxy backend:8080
+	}
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+
+	# todo lo demás va al frontend
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

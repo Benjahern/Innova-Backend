@@ -95,6 +95,7 @@ Ninguna trae un valor real; son placeholders. Cópialas a tu `.env` y complétal
 | `JWT_ACCESS_EXPIRY` | Duración del access token, formato Go (`15m`, `1h`). | No (default `15m`) |
 | `JWT_REFRESH_EXPIRATION` | Duración del refresh token. | No (default `168h`) |
 | `INITIAL_ADMIN_PASSWORD` | Contraseña del super-admin inicial (`admin@turno.cl`), **solo se usa la primera vez** que la tabla `admin_users` está vacía; en arranques siguientes se ignora aunque quede seteada. Elige una que TÚ vayas a usar para el login de verificación del punto 4. | **Sí en el primer arranque** |
+| `DOMAIN` | Solo si usas `deploy/docker-compose.proxy.yml` (sección 5, HTTPS). Tu dominio real, con un registro DNS A apuntando a este servidor. No va en `.env` — se pasa inline al comando (`DOMAIN=tu-dominio.cl docker compose ...`). | Solo si usas HTTPS con Caddy |
 
 Postgres **no publica ningún puerto al host**: solo es alcanzable desde dentro de la red
 Docker `innova`, es decir, desde el propio contenedor `backend`. No hay `POSTGRES_PORT`
@@ -280,12 +281,73 @@ curl -s -X POST $BASE/weekly-schedules/$SCHID/publish -H "Authorization: Bearer 
 
 Si los 4 puntos pasan, el deploy quedó funcional de punta a punta.
 
-## 5. Fuera de alcance de esta guía (pendiente, no bloquea el deploy funcional)
+## 5. HTTPS (opcional, recomendado antes de usar datos reales)
 
-- **HTTPS**: ningún compose de acá termina TLS. Para producción real, pon un reverse proxy
-  (nginx/Caddy/Traefik) delante de los puertos `3000`/`8080` con un certificado (Let's
-  Encrypt vía Caddy es lo más simple de mantener a mano). Sin esto, todo el tráfico
-  (incluido el login) va en texto plano.
-- **Backups de Postgres**: el volumen `postgres_data` persiste los datos entre reinicios
-  del contenedor, pero eso no es un backup. Configura `pg_dump` periódico o snapshots del
-  volumen antes de confiarle datos reales a este servidor.
+Ninguno de los dos `docker-compose.yml` de arriba termina TLS — todo el tráfico, incluido
+el login, va en texto plano hasta acá. `deploy/docker-compose.proxy.yml` agrega un tercer
+servicio, Caddy, que obtiene y renueva un certificado de Let's Encrypt automáticamente.
+
+**Requisito**: un dominio real con un registro DNS tipo A apuntando a la IP pública de
+este servidor, y los puertos `80`/`443` abiertos hacia afuera.
+
+```bash
+cd Innova-Backend/deploy
+DOMAIN=tu-dominio.cl docker compose -f docker-compose.proxy.yml up -d
+```
+
+Levántalo **después** de que `backend` y `frontend` ya estén corriendo (pasos 1 y 2) —
+Caddy los alcanza por nombre de servicio en la red `innova` compartida. La configuración
+de rutas vive en `deploy/Caddyfile`: `/health` y `/api/*` van al backend, todo lo demás al
+frontend.
+
+Verificación:
+```bash
+curl https://tu-dominio.cl/health
+```
+
+Una vez confirmado que Caddy sirve bien por HTTPS, cambia `API_BASE` en
+`innova-Frontend/.env` a `https://tu-dominio.cl/api/v1` (en vez de `http://IP:8080/api/v1`)
+y reinicia el frontend, para que el navegador del usuario final también pase por HTTPS.
+
+Como paso adicional de endurecimiento, una vez que confirmes que Caddy funciona, puedes
+dejar de publicar `8080`/`3000` directamente al host (cambiar `"${SERVER_PORT}:8080"` por
+`"127.0.0.1:${SERVER_PORT}:8080"` en el compose del backend, y análogo en el del
+frontend) para que solo sean alcanzables a través de Caddy — el mismo principio que ya
+aplicamos a Postgres en la sección 3. No lo dejamos así por defecto en esta guía porque
+requiere tener Caddy funcionando primero; sin este paso, HTTPS funciona igual, solo que el
+puerto HTTP directo queda disponible en paralelo.
+
+## 6. Backups de Postgres
+
+El volumen `postgres_data` persiste los datos entre reinicios del contenedor, pero **eso
+no es un backup** — un volumen corrupto o un `docker volume rm` accidental se lleva todo.
+
+`deploy/backup.sh` hace un `pg_dump` comprimido del contenedor `innova-postgres` (corre
+`pg_dump` adentro del contenedor vía `docker exec`, no necesita conectarse desde afuera ni
+la contraseña) y borra backups más viejos que el período de retención:
+
+```bash
+cd Innova-Backend/deploy
+./backup.sh                        # backups/ junto al script, retiene 14 días
+./backup.sh /ruta/a/otro/lugar 30  # directorio y retención custom
+```
+
+Prográmalo con cron en el servidor (`crontab -e`), por ejemplo todos los días a las 3 AM:
+```
+0 3 * * * /ruta/completa/a/Innova-Backend/deploy/backup.sh >> /var/log/innova-backup.log 2>&1
+```
+
+Guarda los backups fuera de este servidor (rsync a otra máquina, un bucket S3, lo que
+tengas) — un backup que vive en el mismo disco que la base de datos no protege contra una
+falla de disco.
+
+**Restaurar** un backup con `deploy/restore.sh`:
+```bash
+./restore.sh backups/innova-turno_papa_dev-20260101-030000.sql.gz
+```
+Pide confirmación explícita antes de escribir — es destructivo, puede sobrescribir datos
+existentes en la base de destino.
+
+Verificado en este entorno: se corrió `backup.sh` contra un Postgres real con el esquema
+de las migraciones aplicado, y se restauró ese backup en una base descartable aparte,
+confirmando que las 12 tablas quedan íntegras.
