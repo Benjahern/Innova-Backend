@@ -146,26 +146,98 @@ sembró el admin ("Seeded initial super-admin") y que no había uno previo con o
 contraseña.
 
 **4. Caso de prueba: malla que infringe la Ley 21.561 (límite de horas semanales) y su
-bloqueo/corrección** — usa el token del paso 3 como `$TOK` y crea antes una empresa,
-un trabajador y un turno de 9h (`08:00–18:00`, colación `13:00–14:00`); si necesitas los
-comandos completos de ese setup, están en el diagnóstico previo de PEP2 ("caso de prueba
-exacto y reproducible"). Con eso ya creado:
+bloqueo/corrección**
+
+Este punto crea desde cero una empresa, un trabajador y un turno de prueba, para no
+depender de nada creado antes. Todos los valores son de ejemplo — cámbialos si quieres,
+no tienen que coincidir con datos reales. Necesitas `curl`, `jq` y `date` de GNU
+coreutils (ya vienen en cualquier distro Linux estándar) en la máquina desde la que
+corres estos comandos.
+
+*4a. Login como super-admin (el sembrado en el primer arranque, sección 3):*
+```bash
+HOST=http://TU_SERVIDOR:8080
+BASE=$HOST/api/v1
+
+SA=$(curl -s -X POST $HOST/api/v1/admin/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@turno.cl","password":"<tu INITIAL_ADMIN_PASSWORD>"}' | jq -r .access_token)
+```
+
+*4b. Crear una empresa de prueba, con su propio admin (el super-admin puede crear
+empresas; los endpoints de malla semanal no, por eso el siguiente paso hace login por
+separado como el admin de esta empresa):*
+```bash
+curl -s -X POST $HOST/api/v1/admin/companies -H "Authorization: Bearer $SA" \
+  -H 'Content-Type: application/json' -d '{
+    "name": "Empresa Demo",
+    "default_start_time": "08:00",
+    "work_hours_per_week": 42,
+    "admin_user": {
+      "name": "Admin Empresa Demo",
+      "email": "admin@empresa-demo.example",
+      "password": "CambiaEstaPassword123"
+    },
+    "branch": {
+      "name": "Casa Matriz",
+      "address": "Dirección de ejemplo 123"
+    }
+  }'
+```
+
+*4c. Login como el admin de esa empresa (no el super-admin — los endpoints de abajo
+están acotados a la empresa del token):*
+```bash
+TOK=$(curl -s -X POST $BASE/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@empresa-demo.example","password":"CambiaEstaPassword123"}' \
+  | jq -r .access_token)
+```
+
+*4d. Crear un trabajador de prueba:*
+```bash
+WORKER_ID=$(curl -s -X POST $BASE/users -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d '{
+    "name": "Trabajador Demo",
+    "email": "trabajador@empresa-demo.example",
+    "rut": "11111111-1",
+    "rol": "worker"
+  }' | jq -r .user_id)
+```
+
+*4e. Crear un turno de 9 horas efectivas (`08:00–18:00`, colación `13:00–14:00` = 9h;
+cinco días de este turno superan el límite semanal de 42h configurado arriba):*
+```bash
+SID=$(curl -s -X POST $BASE/shifts -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d '{
+    "name": "Jornada 9h",
+    "start_time": "08:00",
+    "end_time": "18:00",
+    "lunch_start": "13:00",
+    "lunch_end": "14:00",
+    "is_active": true
+  }' | jq -r .shift_id)
+```
+
+Con `$TOK`, `$WORKER_ID` y `$SID` ya listos, sigue con la malla semanal:
 
 ```bash
-BASE=http://TU_SERVIDOR:8080/api/v1
 MON=<un lunes cualquiera, formato YYYY-MM-DD>
 
 SCH=$(curl -s -X POST $BASE/weekly-schedules -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' -d "{\"week_start\":\"$MON\"}")
 SCHID=$(echo $SCH | jq -r .schedule_id); VER=$(echo $SCH | jq -r .version)
 
-# asigna el turno de 9h de lunes a viernes (45h > 42h de límite => infringe)
+# asigna el turno de 9h de lunes (i=0) a viernes (i=4): 45h > 42h de límite => infringe
+# guarda el assignment_id del viernes (i=4), lo necesita el paso de corrección de abajo
+FRIDAY_ASSIGNMENT_ID=""
 for i in 0 1 2 3 4; do
   D=$(date -d "$MON +$i day" +%Y-%m-%d)
-  curl -s -X POST $BASE/weekly-schedules/$SCHID/assignments -H "Authorization: Bearer $TOK" \
+  RESP=$(curl -s -X POST $BASE/weekly-schedules/$SCHID/assignments -H "Authorization: Bearer $TOK" \
     -H 'Content-Type: application/json' \
-    -d "{\"expected_version\":$VER,\"user_id\":\"$UID\",\"shift_id\":\"$SID\",\"work_date\":\"$D\"}"
+    -d "{\"expected_version\":$VER,\"user_id\":\"$WORKER_ID\",\"shift_id\":\"$SID\",\"work_date\":\"$D\"}")
   VER=$((VER+1))
+  if [ "$i" -eq 4 ]; then
+    FRIDAY_ASSIGNMENT_ID=$(echo $RESP | jq -r .assignment.assignment_id)
+  fi
 done
 
 # debe mostrar valid:false y una violación de 180 min (3h)
@@ -174,9 +246,10 @@ curl -s -X POST $BASE/weekly-schedules/$SCHID/validate -H "Authorization: Bearer
 # debe RECHAZAR la publicación (bloqueo real, no solo alerta visual)
 curl -s -X POST $BASE/weekly-schedules/$SCHID/publish -H "Authorization: Bearer $TOK" | jq .
 
-# corrige: borra la asignación del viernes (usa su assignment_id del loop de arriba)
-curl -s -X DELETE "$BASE/weekly-schedules/$SCHID/assignments/<id_viernes>?expected_version=$VER" \
+# corrige: borra la asignación del viernes
+curl -s -X DELETE "$BASE/weekly-schedules/$SCHID/assignments/$FRIDAY_ASSIGNMENT_ID?expected_version=$VER" \
   -H "Authorization: Bearer $TOK"
+VER=$((VER+1))
 
 # ahora sí: valid:true, y publish debe funcionar
 curl -s -X POST $BASE/weekly-schedules/$SCHID/validate -H "Authorization: Bearer $TOK" | jq .
