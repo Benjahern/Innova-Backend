@@ -1,145 +1,133 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"time"
 
-	"turno-papa/internal/repository"
+	"turno-papa/internal/models"
 )
 
+type DashboardWeeklyAggregator interface {
+	AggregateCurrentWeek(ctx context.Context, companyID string, now time.Time) (*models.DashboardWeeklyAggregate, error)
+}
+
 type DashboardService struct {
-	attendanceRepo     repository.AttendanceLogRepository
-	weeklyHoursRepo    repository.WeeklyHoursRepository
-	monthlyArrearsRepo repository.MonthlyArrearsRepository
-	userRepo           repository.UserRepository
-	companyRepo        repository.CompanyRepository
+	aggregator DashboardWeeklyAggregator
+	now        func() time.Time
 }
 
-func NewDashboardService(
-	attendanceRepo repository.AttendanceLogRepository,
-	weeklyHoursRepo repository.WeeklyHoursRepository,
-	monthlyArrearsRepo repository.MonthlyArrearsRepository,
-	userRepo repository.UserRepository,
-	companyRepo repository.CompanyRepository,
-) *DashboardService {
-	return &DashboardService{
-		attendanceRepo:     attendanceRepo,
-		weeklyHoursRepo:    weeklyHoursRepo,
-		monthlyArrearsRepo: monthlyArrearsRepo,
-		userRepo:           userRepo,
-		companyRepo:        companyRepo,
-	}
+func NewDashboardService(aggregator DashboardWeeklyAggregator) *DashboardService {
+	return NewDashboardServiceWithClock(aggregator, time.Now)
 }
 
-type DashboardSummary struct {
-	TotalWorkers     int             `json:"total_workers"`
-	WorkersPresent   int             `json:"workers_present"`
-	TotalHoursWeek   float64         `json:"total_hours_week"`
-	TotalArrearsMin  int             `json:"total_arrears_minutes"`
-	WorkersOverLimit int             `json:"workers_over_limit"`
-	LegalLimitHours  float64         `json:"legal_limit_hours"`
-	ByWorker         []WorkerSummary `json:"by_worker"`
+func NewDashboardServiceWithClock(aggregator DashboardWeeklyAggregator, now func() time.Time) *DashboardService {
+	return &DashboardService{aggregator: aggregator, now: now}
 }
 
-type WorkerSummary struct {
-	UserID             string     `json:"user_id"`
-	Name               string     `json:"name"`
-	HoursWeek          float64    `json:"hours_week"`
-	ArrearsMin         int        `json:"arrears_minutes"`
-	Checkins           int        `json:"checkins"`
-	LastCheckin        *time.Time `json:"last_checkin,omitempty"`
-	ExceedsLegalLimit  bool       `json:"exceeds_legal_limit"`
-	LegalLimitHours    float64    `json:"legal_limit_hours"`
-}
-
-// GetDashboard returns dashboard summary for a company
-// Summaries are pre-calculated by DB triggers, this just aggregates
-func (s *DashboardService) GetDashboard(companyID string) (*DashboardSummary, error) {
-	workers, err := s.userRepo.GetByCompany(companyID)
+func (s *DashboardService) GetDashboard(ctx context.Context, companyID string) (*models.DashboardSummary, error) {
+	now := s.now()
+	aggregate, err := s.aggregator.AggregateCurrentWeek(ctx, companyID, now)
 	if err != nil {
-		return nil, fmt.Errorf("get workers: %w", err)
+		return nil, fmt.Errorf("no se pudo construir el resumen semanal del Dashboard: %w", err)
+	}
+	if aggregate == nil {
+		return nil, fmt.Errorf("el agregador semanal no devolvió un resultado")
+	}
+	weekStart, err := time.Parse("2006-01-02", aggregate.WeekStart)
+	if err != nil {
+		return nil, fmt.Errorf("el agregador semanal devolvió una fecha inválida: %w", err)
+	}
+	location, err := time.LoadLocation(aggregate.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("el agregador semanal devolvió una zona horaria inválida: %w", err)
 	}
 
-	// Get company config to read the legal weekly hours limit
-	legalLimitHours := 40.0 // Default to Ley 40 Horas
-	if company, err := s.companyRepo.GetByID(companyID); err == nil {
-		if company.WorkHoursPerWeek > 0 {
-			legalLimitHours = company.WorkHoursPerWeek
+	limitHours := float64(aggregate.ConfiguredWeeklyLimitMinutes) / 60
+	result := &models.DashboardSummary{
+		WeekStart:                    aggregate.WeekStart,
+		WeekEnd:                      weekStart.AddDate(0, 0, 6).Format("2006-01-02"),
+		Timezone:                     aggregate.Timezone,
+		GeneratedAt:                  now.In(location),
+		ConfiguredWeeklyLimitMinutes: aggregate.ConfiguredWeeklyLimitMinutes,
+		Planning: models.DashboardPlanningSummary{
+			State:      "no_published_schedule",
+			ScheduleID: aggregate.ScheduleID,
+		},
+		ByWorker:        make([]models.DashboardWorkerSummary, 0, len(aggregate.Workers)),
+		TotalWorkers:    len(aggregate.Workers),
+		LegalLimitHours: limitHours,
+	}
+	if aggregate.ScheduleID != nil {
+		result.Planning.State = "published"
+	}
+
+	for _, worker := range aggregate.Workers {
+		overLimit := worker.WorkedMinutes > aggregate.ConfiguredWeeklyLimitMinutes
+		workerSummary := models.DashboardWorkerSummary{
+			UserID: worker.UserID,
+			Name:   worker.Name,
+			Planning: models.DashboardWorkerPlanningSummary{
+				PlannedMinutes:          worker.PlannedMinutes,
+				PlannedDays:             worker.PlannedDays,
+				UnassignedDays:          worker.UnassignedDays,
+				NoPublishedScheduleDays: worker.NoPublishedScheduleDays,
+			},
+			Attendance: models.DashboardWorkerAttendanceSummary{
+				WorkedMinutes: worker.WorkedMinutes,
+				CheckinCount:  worker.CheckinCount,
+				CheckoutCount: worker.CheckoutCount,
+				OpenCheckin:   worker.OpenCheckin,
+				Anomalies:     worker.Anomalies,
+			},
+			Lateness: models.DashboardLatenessSummary{
+				EvaluatedCheckins:   worker.EvaluatedCheckins,
+				LateCheckins:        worker.LateCheckins,
+				LateMinutes:         worker.LateMinutes,
+				UnevaluatedCheckins: worker.UnevaluatedCheckins,
+			},
+			AttendanceWithoutPlanningDays:   worker.AttendanceWithoutPlanningDays,
+			WorkedOverConfiguredWeeklyLimit: overLimit,
+			HoursWeek:                       float64(worker.WorkedMinutes) / 60,
+			ArrearsMinutes:                  worker.LateMinutes,
+			Checkins:                        worker.CheckinCount,
+			LastCheckin:                     worker.LastCheckin,
+			ExceedsLegalLimit:               overLimit,
+			LegalLimitHours:                 limitHours,
+		}
+		result.ByWorker = append(result.ByWorker, workerSummary)
+
+		result.Planning.PlannedMinutes += worker.PlannedMinutes
+		if worker.PlannedDays > 0 {
+			result.Planning.WorkersPlanned++
+		} else if aggregate.ScheduleID != nil {
+			result.Planning.WorkersUnassigned++
+		}
+		result.Attendance.WorkedMinutes += worker.WorkedMinutes
+		if worker.CheckinCount > 0 || worker.CheckoutCount > 0 {
+			result.Attendance.WorkersWithAttendance++
+		}
+		if worker.OpenCheckin {
+			result.Attendance.WorkersPresent++
+			result.Attendance.OpenCheckins++
+		}
+		result.Attendance.AnomalyCount += len(worker.Anomalies)
+		result.Lateness.EvaluatedCheckins += worker.EvaluatedCheckins
+		result.Lateness.LateCheckins += worker.LateCheckins
+		result.Lateness.LateMinutes += worker.LateMinutes
+		result.Lateness.UnevaluatedCheckins += worker.UnevaluatedCheckins
+		if worker.AttendanceWithoutPlanningDays > 0 {
+			result.AttendanceWithoutPlanning.Workers++
+			result.AttendanceWithoutPlanning.Days += worker.AttendanceWithoutPlanningDays
+		}
+		if overLimit {
+			result.WorkersOverLimit++
 		}
 	}
 
-	now := time.Now()
-	today := now.Format("2006-01-02")
-
-	// Get week start (Monday)
-	weekday := int(now.Weekday())
-	if weekday == 0 {
-		weekday = 7
-	}
-	weekStart := now.AddDate(0, 0, -weekday+1)
-
-	summary := &DashboardSummary{
-		TotalWorkers:    len(workers),
-		LegalLimitHours: legalLimitHours,
-		ByWorker:        make([]WorkerSummary, 0, len(workers)),
-	}
-
-	for _, worker := range workers {
-		ws := WorkerSummary{
-			UserID:          worker.UserID,
-			Name:            worker.Name,
-			LegalLimitHours: legalLimitHours,
-		}
-
-		// Get today's attendance to count present workers
-		if worker.BranchID != nil {
-			todayLogs, err := s.attendanceRepo.GetByBranchAndDate(*worker.BranchID, today)
-			if err == nil {
-				for _, log := range todayLogs {
-					if log.UserID == worker.UserID {
-						ws.Checkins++
-						if ws.LastCheckin == nil || log.Timestamp.After(*ws.LastCheckin) {
-							ws.LastCheckin = &log.Timestamp
-						}
-					}
-				}
-			}
-		}
-
-		// Get pre-calculated weekly hours (DB auto-updates via trigger)
-		weekHours, err := s.weeklyHoursRepo.GetByUserAndWeek(worker.UserID, weekStart)
-		if err == nil && weekHours != nil {
-			ws.HoursWeek = weekHours.TotalHours
-			summary.TotalHoursWeek += weekHours.TotalHours
-		}
-
-		// Validate Ley 40 Horas: flag workers that exceed the legal weekly limit
-		if ws.HoursWeek > legalLimitHours {
-			ws.ExceedsLegalLimit = true
-			summary.WorkersOverLimit++
-		}
-
-		// Get pre-calculated monthly arrears (DB auto-updates via trigger)
-		arrears, err := s.monthlyArrearsRepo.GetByUserAndMonth(worker.UserID, now.Year(), int(now.Month()))
-		if err == nil && arrears != nil {
-			ws.ArrearsMin = arrears.TotalArrearsMin
-			summary.TotalArrearsMin += arrears.TotalArrearsMin
-		}
-
-		summary.ByWorker = append(summary.ByWorker, ws)
-	}
-
-	summary.WorkersPresent = countWorkersPresent(summary.ByWorker)
-
-	return summary, nil
-}
-
-func countWorkersPresent(workers []WorkerSummary) int {
-	count := 0
-	for _, w := range workers {
-		if w.Checkins > 0 {
-			count++
-		}
-	}
-	return count
+	result.WorkersPresent = result.Attendance.WorkersPresent
+	result.TotalHoursWeek = float64(result.Attendance.WorkedMinutes) / 60
+	// Alias temporal: desde esta versión representa atraso evaluado de la semana actual, no del mes.
+	result.TotalArrearsMinutes = result.Lateness.LateMinutes
+	return result, nil
 }

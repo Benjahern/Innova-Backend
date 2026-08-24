@@ -103,12 +103,11 @@ func (r *UserRepositoryImpl) GetByEmail(email string) (*models.User, error) {
 
 func (r *UserRepositoryImpl) GetByCompany(companyID string) ([]*models.User, error) {
 	query := `
-		SELECT u.user_id, u.company_id, u.branch_id, u.name, u.email, u.password, u.rut, u.rol, u.worker_type, u.created_at, u.updated_at,
-			   s.shift_id, s.name as shift_name, s.start_time as shift_start, s.end_time as shift_end
+		SELECT u.user_id, u.company_id, u.branch_id, u.name, u.email, u.password,
+		       u.rut, u.rol, u.worker_type, u.created_at, u.updated_at
 		FROM users u
-		LEFT JOIN user_shifts us ON u.user_id = us.user_id
-		LEFT JOIN work_shifts s ON us.shift_id = s.shift_id
 		WHERE u.company_id = $1 AND u.deleted_at IS NULL
+		ORDER BY u.name ASC, u.user_id ASC
 	`
 	rows, err := r.db.Pool.Query(context.Background(), query, companyID)
 	if err != nil {
@@ -119,23 +118,19 @@ func (r *UserRepositoryImpl) GetByCompany(companyID string) ([]*models.User, err
 	var users []*models.User
 	for rows.Next() {
 		var user models.User
-		var branchID, shiftID, shiftName, shiftStart, shiftEnd *string
+		var branchID *string
 		var workerType *string
-		err := rows.Scan(&user.UserID, &user.CompanyID, &branchID, &user.Name, &user.Email, &user.Password, &user.RUT, &user.Rol, &workerType, &user.CreatedAt, &user.UpdatedAt,
-			&shiftID, &shiftName, &shiftStart, &shiftEnd)
+		err := rows.Scan(
+			&user.UserID, &user.CompanyID, &branchID, &user.Name, &user.Email,
+			&user.Password, &user.RUT, &user.Rol, &workerType,
+			&user.CreatedAt, &user.UpdatedAt,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("GetByCompany scan: %w", err)
 		}
 		user.BranchID = branchID
 		if workerType != nil {
 			user.WorkerType = *workerType
-		}
-		// Attach shift info as extended fields (for API response)
-		if shiftID != nil {
-			user.ShiftID = shiftID
-			user.ShiftName = shiftName
-			user.ShiftStart = shiftStart
-			user.ShiftEnd = shiftEnd
 		}
 		users = append(users, &user)
 	}
