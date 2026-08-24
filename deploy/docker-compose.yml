@@ -1,14 +1,16 @@
+name: innova-backend
+
 services:
   postgres:
-    image: postgres:${POSTGRES_VERSION}
+    image: postgres:${POSTGRES_VERSION:-16}
     container_name: innova-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER es obligatoria}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD es obligatoria}"
+      POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB es obligatoria}"
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -16,6 +18,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - innova
 
   backend:
     build:
@@ -24,20 +28,37 @@ services:
     container_name: innova-backend
     restart: unless-stopped
     environment:
-      SERVER_HOST: ${SERVER_HOST}
-      SERVER_PORT: ${SERVER_PORT}
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_ACCESS_EXPIRY: ${JWT_ACCESS_EXPIRY}
-      JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION}
-      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD}
+      SERVER_HOST: ${SERVER_HOST:-0.0.0.0}
+      SERVER_PORT: ${SERVER_PORT:-8080}
+      # postgres:5432 es el nombre de servicio dentro de esta red Docker, no
+      # localhost — funciona igual en cualquier servidor. sslmode es
+      # configurable (POSTGRES_SSLMODE): "disable" es razonable cuando
+      # backend y postgres están en el mismo host/red privada, como acá;
+      # cambia a "require" si postgres queda fuera de esta red (ej. un
+      # Postgres administrado externo).
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE:-disable}
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET es obligatoria - usa un valor largo y aleatorio, no un default}"
+      JWT_ACCESS_EXPIRY: ${JWT_ACCESS_EXPIRY:-15m}
+      JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-168h}
+      INITIAL_ADMIN_PASSWORD: "${INITIAL_ADMIN_PASSWORD:?INITIAL_ADMIN_PASSWORD es obligatoria - password del super-admin inicial, admin@turno.cl, en el primer arranque}"
     ports:
-      - "${SERVER_PORT}:8080"
+      - "${SERVER_PORT:-8080}:8080"
     volumes:
       - backend_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - innova
+
+networks:
+  # Compartida con el stack del frontend (innova-Frontend/deploy), para que
+  # el frontend pueda alcanzar a "backend" por nombre de servicio en vez de
+  # una IP/dominio público. Se crea una sola vez, a mano, antes de levantar
+  # cualquiera de los dos stacks:
+  #   docker network create innova
+  innova:
+    external: true
 
 volumes:
   postgres_data:
