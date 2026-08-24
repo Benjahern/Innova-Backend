@@ -9,8 +9,10 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER es obligatoria}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD es obligatoria}"
       POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB es obligatoria}"
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    # Sin "ports": postgres solo es alcanzable desde dentro de la red Docker
+    # "innova" (o sea, desde el propio contenedor "backend"), no desde fuera
+    # del servidor. Para debug manual desde afuera, usa un túnel SSH en vez
+    # de volver a publicar el puerto — ver DEPLOYMENT.md.
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

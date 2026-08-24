@@ -87,7 +87,6 @@ Ninguna trae un valor real; son placeholders. Cópialas a tu `.env` y complétal
 | `POSTGRES_USER` | Usuario de Postgres. Cualquier nombre, ej. `innova_prod`. | Sí |
 | `POSTGRES_PASSWORD` | Contraseña de ese usuario. Genera una fuerte (`openssl rand -base64 24`), no reutilices nada de este repo. | Sí |
 | `POSTGRES_DB` | Nombre de la base de datos, ej. `innova_prod`. | Sí |
-| `POSTGRES_PORT` | Puerto del host mapeado al `5432` del contenedor. | No (default `5432`) |
 | `POSTGRES_VERSION` | Tag de la imagen `postgres:X`. | No (default `16`) |
 | `POSTGRES_SSLMODE` | `sslmode` de la conexión backend→postgres. Dejar `disable` si ambos corren en la misma red Docker de este servidor (el caso normal acá); cambiar a `require` solo si apuntas a un Postgres externo a esta red. | No (default `disable`) |
 | `SERVER_HOST` | Interfaz en la que escucha el backend dentro del contenedor. | No (default `0.0.0.0`, no lo toques salvo que sepas por qué) |
@@ -96,6 +95,29 @@ Ninguna trae un valor real; son placeholders. Cópialas a tu `.env` y complétal
 | `JWT_ACCESS_EXPIRY` | Duración del access token, formato Go (`15m`, `1h`). | No (default `15m`) |
 | `JWT_REFRESH_EXPIRATION` | Duración del refresh token. | No (default `168h`) |
 | `INITIAL_ADMIN_PASSWORD` | Contraseña del super-admin inicial (`admin@turno.cl`), **solo se usa la primera vez** que la tabla `admin_users` está vacía; en arranques siguientes se ignora aunque quede seteada. Elige una que TÚ vayas a usar para el login de verificación del punto 4. | **Sí en el primer arranque** |
+
+Postgres **no publica ningún puerto al host**: solo es alcanzable desde dentro de la red
+Docker `innova`, es decir, desde el propio contenedor `backend`. No hay `POSTGRES_PORT`
+que setear porque no hay nada que mapear.
+
+Para debug manual, la opción más simple es entrar directo a `psql` dentro del contenedor,
+sin exponer ni tunelizar nada:
+```bash
+ssh usuario@TU_SERVIDOR
+docker compose --env-file ../.env exec postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB>
+```
+
+Si necesitas apuntar un cliente gráfico (DBeaver, TablePlus, etc.) desde tu máquina en vez
+de la terminal del servidor, abre un túnel SSH directo a la IP del contenedor
+`innova-postgres` dentro de la red `innova` (`docker network inspect innova` te la da) y
+ciérralo cuando termines — nunca vuelvas a publicar el puerto en el `docker-compose.yml`:
+```bash
+ssh -L 5432:<ip-de-innova-postgres-en-la-red-innova>:5432 usuario@TU_SERVIDOR
+# en otra terminal, en tu máquina local:
+psql -h localhost -U <POSTGRES_USER> -d <POSTGRES_DB>
+```
+Esto nunca abre el puerto hacia internet — solo existe mientras la sesión SSH está viva,
+y solo para quien tenga acceso SSH al servidor.
 
 ### `innova-Frontend/.env`
 
@@ -267,7 +289,3 @@ Si los 4 puntos pasan, el deploy quedó funcional de punta a punta.
 - **Backups de Postgres**: el volumen `postgres_data` persiste los datos entre reinicios
   del contenedor, pero eso no es un backup. Configura `pg_dump` periódico o snapshots del
   volumen antes de confiarle datos reales a este servidor.
-- **Exposición del puerto de Postgres**: `POSTGRES_PORT` publica el `5432` al host. Si no
-  necesitas conectarte a la base desde fuera de este servidor, considera quitar ese mapeo
-  de puertos en `deploy/docker-compose.yml` y dejar que solo el backend la alcance por la
-  red interna de Docker.
