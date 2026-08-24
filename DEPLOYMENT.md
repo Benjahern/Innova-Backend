@@ -1,0 +1,200 @@
+# Deploy en servidor propio (sin PaaS)
+
+Guía para levantar los 3 servicios (Postgres, backend, frontend) en un servidor propio
+con Docker. Cubre los dos repos: este (`Innova-Backend`) y `innova-Frontend`.
+
+## 1. Requisitos
+
+- Un servidor Linux (VPS, bare metal, lo que sea) con:
+  - **Docker Engine** 24+ y el plugin **Docker Compose v2** (`docker compose version`
+    debe funcionar; si solo tienes `docker-compose` con guion, es la v1 y estos archivos
+    no la usan).
+  - Puertos `8080` (backend) y `3000` (frontend) libres, o cambia `SERVER_PORT`/`NUXT_PORT`
+    en los `.env` de abajo.
+- **No hace falta instalar Postgres aparte**: el `docker-compose.yml` del backend levanta
+  su propio contenedor `postgres:16` (versión fijada, configurable con `POSTGRES_VERSION`
+  si necesitas otra).
+- Clonar ambos repos en el servidor (no importa en qué carpeta, ni si son hermanos — cada
+  uno se construye desde su propio contexto):
+  ```bash
+  git clone <url-de-Innova-Backend>
+  git clone <url-de-innova-Frontend>
+  ```
+
+## 2. Orden de arranque
+
+Los tres servicios van en este orden — **postgres y backend primero, frontend después**,
+porque el frontend necesita que el backend ya esté respondiendo:
+
+### Paso 0 — red compartida (una sola vez)
+
+Backend y frontend son dos `docker compose` independientes (uno por repo). Para que el
+frontend pueda llamar al backend por nombre de servicio en vez de una IP, comparten una
+red Docker externa que se crea a mano, una vez:
+
+```bash
+docker network create innova
+```
+
+### Paso 1 — Postgres + backend
+
+```bash
+cd Innova-Backend
+cp .env.example .env
+# edita .env con tus valores (ver sección 3 más abajo)
+cd deploy
+docker compose --env-file ../.env up --build -d
+```
+
+`depends_on` + healthcheck ya hacen que el backend espere a que Postgres esté listo antes
+de arrancar — no hace falta orquestar eso a mano. El backend corre sus propias migraciones
+al iniciar (`migrate.Up()` en `main.go`) y siembra el super-admin inicial si la tabla
+`admin_users` está vacía (usando `INITIAL_ADMIN_PASSWORD`, ver abajo).
+
+Confirma que subió bien antes de seguir:
+```bash
+docker compose --env-file ../.env logs backend --tail=50
+# busca: "Migrations applied successfully" y "Seeded initial super-admin"
+curl http://localhost:8080/health
+```
+
+### Paso 2 — frontend
+
+```bash
+cd ../../innova-Frontend
+cp .env.example .env
+# edita .env con tus valores (ver sección 3 más abajo)
+cd deploy
+docker compose --env-file ../.env up --build -d
+```
+
+Esto levanta el servicio `frontend` (build de producción, sin hot-reload ni código fuente
+montado). **No uses el perfil `dev`** en un servidor real — `frontend-dev` es solo para
+desarrollo local:
+```bash
+# NO en el servidor de producción, solo en tu máquina de desarrollo:
+docker compose --env-file ../.env --profile dev up --build frontend-dev
+```
+
+## 3. Variables de entorno — lista completa
+
+Ninguna trae un valor real; son placeholders. Cópialas a tu `.env` y complétalas tú.
+
+### `Innova-Backend/.env`
+
+| Variable | Descripción | Obligatoria |
+|---|---|---|
+| `POSTGRES_USER` | Usuario de Postgres. Cualquier nombre, ej. `innova_prod`. | Sí |
+| `POSTGRES_PASSWORD` | Contraseña de ese usuario. Genera una fuerte (`openssl rand -base64 24`), no reutilices nada de este repo. | Sí |
+| `POSTGRES_DB` | Nombre de la base de datos, ej. `innova_prod`. | Sí |
+| `POSTGRES_PORT` | Puerto del host mapeado al `5432` del contenedor. | No (default `5432`) |
+| `POSTGRES_VERSION` | Tag de la imagen `postgres:X`. | No (default `16`) |
+| `POSTGRES_SSLMODE` | `sslmode` de la conexión backend→postgres. Dejar `disable` si ambos corren en la misma red Docker de este servidor (el caso normal acá); cambiar a `require` solo si apuntas a un Postgres externo a esta red. | No (default `disable`) |
+| `SERVER_HOST` | Interfaz en la que escucha el backend dentro del contenedor. | No (default `0.0.0.0`, no lo toques salvo que sepas por qué) |
+| `SERVER_PORT` | Puerto del backend, tanto dentro del contenedor como el mapeado al host. | No (default `8080`) |
+| `JWT_SECRET` | Secreto para firmar los JWT de sesión. **Genera uno propio y aleatorio** (`openssl rand -hex 32`). El backend ahora rechaza arrancar si esto queda vacío. | **Sí, sin default** |
+| `JWT_ACCESS_EXPIRY` | Duración del access token, formato Go (`15m`, `1h`). | No (default `15m`) |
+| `JWT_REFRESH_EXPIRATION` | Duración del refresh token. | No (default `168h`) |
+| `INITIAL_ADMIN_PASSWORD` | Contraseña del super-admin inicial (`admin@turno.cl`), **solo se usa la primera vez** que la tabla `admin_users` está vacía; en arranques siguientes se ignora aunque quede seteada. Elige una que TÚ vayas a usar para el login de verificación del punto 4. | **Sí en el primer arranque** |
+
+### `innova-Frontend/.env`
+
+| Variable | Descripción | Obligatoria |
+|---|---|---|
+| `NODE_ENV` | Modo de Node/Nuxt. | No (default `production` en el servicio `frontend`) |
+| `NUXT_HOST` | Interfaz en la que escucha el frontend dentro del contenedor. | No (default `0.0.0.0`) |
+| `NUXT_PORT` | Puerto del frontend, dentro del contenedor y mapeado al host. | No (default `3000`) |
+| `SERVER_API_BASE` | URL del backend alcanzable **desde dentro del contenedor del frontend** (llamadas server-side/SSR). Si compartes la red `innova` (Paso 0), usa el nombre de servicio: `http://backend:8080/api/v1`. | **Sí, sin default** |
+| `API_BASE` | URL del backend alcanzable **desde el navegador del usuario final**. Tiene que ser la IP o el dominio público del servidor — `http://TU_IP_O_DOMINIO:8080/api/v1`. Nunca `localhost`, nunca el nombre de servicio de Docker (el navegador de tu visitante no sabe qué es "backend"). | **Sí, sin default** |
+| `BACKEND_URL` | Declarada pero no usada activamente por el código hoy (nada llama a una ruta relativa `/api/...`). Déjala vacía o igual a `API_BASE`. | No |
+| `NUXT_PUBLIC_CLARITY_ID` | ID de Microsoft Clarity, si quieres analítica. | No (vacío = deshabilitado) |
+
+`SERVER_API_BASE` y `API_BASE` ahora son obligatorias a nivel de `docker compose`: si
+las dejas sin setear, `docker compose up` se niega a arrancar con un mensaje explícito,
+en vez de caer en el default `localhost:8080` que trae `nuxt.config.ts` — ese default
+funciona en tu laptop de desarrollo, pero en un servidor real el navegador del visitante
+intentaría conectarse a **su propia máquina**, no a tu servidor, y todo se vería roto sin
+ningún error claro. Por eso estas dos no tienen default en el `docker-compose.yml`.
+
+## 4. Checklist — cómo confirmar que quedó bien
+
+Reemplaza `TU_SERVIDOR` por la IP o el dominio real.
+
+**1. Health check del backend**
+```bash
+curl http://TU_SERVIDOR:8080/health
+# esperado: {"status":"ok","timestamp":"..."}
+```
+
+**2. El frontend carga**
+```bash
+curl -sI http://TU_SERVIDOR:3000/ | head -1
+# esperado: HTTP/1.1 200 OK
+```
+Y ábrelo en el navegador — la pantalla de login debería aparecer sin errores de red en
+la consola.
+
+**3. Login de admin, con la contraseña que TÚ elegiste en `INITIAL_ADMIN_PASSWORD`**
+```bash
+curl -X POST http://TU_SERVIDOR:8080/api/v1/admin/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@turno.cl","password":"<tu INITIAL_ADMIN_PASSWORD>"}'
+# esperado: 200 con access_token y refresh_token
+```
+Si da 401, revisa el log del backend (`docker compose logs backend`) para confirmar que
+sembró el admin ("Seeded initial super-admin") y que no había uno previo con otra
+contraseña.
+
+**4. Caso de prueba: malla que infringe la Ley 21.561 (límite de horas semanales) y su
+bloqueo/corrección** — usa el token del paso 3 como `$TOK` y crea antes una empresa,
+un trabajador y un turno de 9h (`08:00–18:00`, colación `13:00–14:00`); si necesitas los
+comandos completos de ese setup, están en el diagnóstico previo de PEP2 ("caso de prueba
+exacto y reproducible"). Con eso ya creado:
+
+```bash
+BASE=http://TU_SERVIDOR:8080/api/v1
+MON=<un lunes cualquiera, formato YYYY-MM-DD>
+
+SCH=$(curl -s -X POST $BASE/weekly-schedules -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d "{\"week_start\":\"$MON\"}")
+SCHID=$(echo $SCH | jq -r .schedule_id); VER=$(echo $SCH | jq -r .version)
+
+# asigna el turno de 9h de lunes a viernes (45h > 42h de límite => infringe)
+for i in 0 1 2 3 4; do
+  D=$(date -d "$MON +$i day" +%Y-%m-%d)
+  curl -s -X POST $BASE/weekly-schedules/$SCHID/assignments -H "Authorization: Bearer $TOK" \
+    -H 'Content-Type: application/json' \
+    -d "{\"expected_version\":$VER,\"user_id\":\"$UID\",\"shift_id\":\"$SID\",\"work_date\":\"$D\"}"
+  VER=$((VER+1))
+done
+
+# debe mostrar valid:false y una violación de 180 min (3h)
+curl -s -X POST $BASE/weekly-schedules/$SCHID/validate -H "Authorization: Bearer $TOK" | jq .
+
+# debe RECHAZAR la publicación (bloqueo real, no solo alerta visual)
+curl -s -X POST $BASE/weekly-schedules/$SCHID/publish -H "Authorization: Bearer $TOK" | jq .
+
+# corrige: borra la asignación del viernes (usa su assignment_id del loop de arriba)
+curl -s -X DELETE "$BASE/weekly-schedules/$SCHID/assignments/<id_viernes>?expected_version=$VER" \
+  -H "Authorization: Bearer $TOK"
+
+# ahora sí: valid:true, y publish debe funcionar
+curl -s -X POST $BASE/weekly-schedules/$SCHID/validate -H "Authorization: Bearer $TOK" | jq .
+curl -s -X POST $BASE/weekly-schedules/$SCHID/publish -H "Authorization: Bearer $TOK" | jq .
+```
+
+Si los 4 puntos pasan, el deploy quedó funcional de punta a punta.
+
+## 5. Fuera de alcance de esta guía (pendiente, no bloquea el deploy funcional)
+
+- **HTTPS**: ningún compose de acá termina TLS. Para producción real, pon un reverse proxy
+  (nginx/Caddy/Traefik) delante de los puertos `3000`/`8080` con un certificado (Let's
+  Encrypt vía Caddy es lo más simple de mantener a mano). Sin esto, todo el tráfico
+  (incluido el login) va en texto plano.
+- **Backups de Postgres**: el volumen `postgres_data` persiste los datos entre reinicios
+  del contenedor, pero eso no es un backup. Configura `pg_dump` periódico o snapshots del
+  volumen antes de confiarle datos reales a este servidor.
+- **Exposición del puerto de Postgres**: `POSTGRES_PORT` publica el `5432` al host. Si no
+  necesitas conectarte a la base desde fuera de este servidor, considera quitar ese mapeo
+  de puertos en `deploy/docker-compose.yml` y dejar que solo el backend la alcance por la
+  red interna de Docker.
