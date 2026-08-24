@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"time"
 	"strconv"
@@ -29,6 +30,9 @@ func LoadConfig() (*Config, error) {
 	c.ServerPort = serverPort
 	c.DatabaseURL = os.Getenv("DATABASE_URL")
 	c.JWTSecret = os.Getenv("JWT_SECRET")
+	if c.JWTSecret == "" {
+		return nil, fmt.Errorf("JWT_SECRET no puede estar vacío")
+	}
 	jwtExp, err := time.ParseDuration(os.Getenv("JWT_ACCESS_EXPIRY"))
 	if err != nil {
 		return nil, err
