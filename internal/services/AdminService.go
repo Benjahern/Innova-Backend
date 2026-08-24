@@ -2,15 +2,20 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
 	"turno-papa/internal/models"
 	"turno-papa/internal/repository"
 )
+
+var ErrAdminEmailExists = errors.New("admin email already exists")
 
 type AdminService struct {
 	companyRepo  repository.CompanyRepository
@@ -26,11 +31,27 @@ func NewAdminService(
 	adminUserRep repository.AdminUserRepository,
 ) *AdminService {
 	return &AdminService{
-		companyRepo:   companyRepo,
-		userRepo:      userRepo,
-		branchRepo:    branchRepo,
+		companyRepo:  companyRepo,
+		userRepo:     userRepo,
+		branchRepo:   branchRepo,
 		adminUserRep: adminUserRep,
 	}
+}
+
+func (s *AdminService) IsEmailRegistered(email string) (bool, error) {
+	_, err := s.userRepo.GetByEmail(strings.ToLower(strings.TrimSpace(email)))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
+}
+
+func isDuplicateEmailError(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "duplicate") && strings.Contains(message, "email")
 }
 
 type CompanyListResult struct {
@@ -57,9 +78,9 @@ func (s *AdminService) ListCompanies(limit, offset int) (*CompanyListResult, err
 	}
 	return &CompanyListResult{
 		Companies: companies,
-		Total:    total,
-		Limit:    limit,
-		Offset:   offset,
+		Total:     total,
+		Limit:     limit,
+		Offset:    offset,
 	}, nil
 }
 
@@ -76,15 +97,15 @@ func (s *AdminService) CreateCompany(req *models.CreateCompanyRequest) (*models.
 	configStr := string(configJSON)
 
 	company := &models.Company{
-		CompanyID:         companyID,
-		Name:              req.Name,
-		LogoURL:           req.LogoURL,
-		Config:            &configStr,
-		DefaultStartTime:  req.DefaultStartTime,
-		DefaultEndTime:    req.DefaultEndTime,
-		WorkHoursPerWeek:  req.WorkHoursPerWeek,
-		CreatedAt:         time.Now(),
-		UpdatedAt:         time.Now(),
+		CompanyID:        companyID,
+		Name:             req.Name,
+		LogoURL:          req.LogoURL,
+		Config:           &configStr,
+		DefaultStartTime: req.DefaultStartTime,
+		DefaultEndTime:   req.DefaultEndTime,
+		WorkHoursPerWeek: req.WorkHoursPerWeek,
+		CreatedAt:        time.Now(),
+		UpdatedAt:        time.Now(),
 	}
 
 	// Set defaults if not provided
@@ -115,6 +136,9 @@ func (s *AdminService) CreateCompany(req *models.CreateCompanyRequest) (*models.
 	}
 
 	if err := s.userRepo.Create(adminUser); err != nil {
+		if isDuplicateEmailError(err) {
+			return nil, ErrAdminEmailExists
+		}
 		return nil, fmt.Errorf("create admin user: %w", err)
 	}
 
@@ -150,7 +174,7 @@ func (s *AdminService) UpdateCompany(companyID string, req *models.CreateCompany
 	if req.DefaultStartTime == "" {
 		company.DefaultStartTime = "08:00" // Default fallback
 	}
-	
+
 	company.DefaultEndTime = req.DefaultEndTime
 	if company.DefaultEndTime != nil && *company.DefaultEndTime == "" {
 		company.DefaultEndTime = nil

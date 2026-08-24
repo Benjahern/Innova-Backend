@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -38,29 +40,96 @@ func (h *AdminHandler) ListCompanies(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
+func companyValidationError(c echo.Context, field, message string) error {
+	return c.JSON(http.StatusBadRequest, map[string]string{
+		"field":   field,
+		"message": message,
+	})
+}
+
+func validateCompanyTimes(c echo.Context, req *models.CreateCompanyRequest) error {
+	req.DefaultStartTime = strings.TrimSpace(req.DefaultStartTime)
+	start, err := time.Parse("15:04", req.DefaultStartTime)
+	if err != nil {
+		return companyValidationError(c, "default_start_time", "La hora de inicio debe tener un formato válido")
+	}
+	req.DefaultStartTime = start.Format("15:04")
+
+	if req.DefaultEndTime == nil {
+		return nil
+	}
+	endValue := strings.TrimSpace(*req.DefaultEndTime)
+	if endValue == "" {
+		req.DefaultEndTime = nil
+		return nil
+	}
+	end, err := time.Parse("15:04", endValue)
+	if err != nil {
+		return companyValidationError(c, "default_end_time", "La hora de salida debe tener un formato válido")
+	}
+	if !end.After(start) {
+		return companyValidationError(c, "default_end_time", "La hora de salida debe ser posterior a la hora de inicio")
+	}
+	req.DefaultEndTime = &endValue
+	return nil
+}
+
 // CreateCompany creates a new company with admin user and required branch
 // POST /api/v1/admin/companies
 func (h *AdminHandler) CreateCompany(c echo.Context) error {
 	var req models.CreateCompanyRequest
 	if err := c.Bind(&req); err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request body"})
 	}
 
-	// Validation
+	req.Name = strings.TrimSpace(req.Name)
+	req.AdminUser.Name = strings.TrimSpace(req.AdminUser.Name)
+	req.AdminUser.Email = strings.ToLower(strings.TrimSpace(req.AdminUser.Email))
+	req.AdminUser.RUT = strings.TrimSpace(req.AdminUser.RUT)
+	req.Branch.Name = strings.TrimSpace(req.Branch.Name)
+	req.Branch.Address = strings.TrimSpace(req.Branch.Address)
+
 	if req.Name == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "company name is required")
+		return companyValidationError(c, "name", "El nombre de la empresa es obligatorio")
 	}
-	if req.AdminUser.Email == "" || req.AdminUser.Password == "" || req.AdminUser.Name == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "admin user email, password, and name are required")
+	if req.AdminUser.Name == "" || req.AdminUser.Email == "" || req.AdminUser.Password == "" {
+		return companyValidationError(c, "admin_user", "El nombre, correo y contraseña del administrador son obligatorios")
+	}
+	if !emailRegex.MatchString(req.AdminUser.Email) {
+		return companyValidationError(c, "admin_user.email", "Ingresa un correo electrónico válido")
+	}
+	if len(req.AdminUser.Password) < 8 {
+		return companyValidationError(c, "admin_user.password", "La contraseña debe tener al menos 8 caracteres")
 	}
 	if req.Branch.Name == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "at least one branch is required during company creation")
+		return companyValidationError(c, "branch.name", "Debes crear al menos una sucursal para la empresa")
+	}
+	if err := validateCompanyTimes(c, &req); err != nil {
+		return err
+	}
+	if req.WorkHoursPerWeek == 0 {
+		req.WorkHoursPerWeek = 42
+	}
+	if req.WorkHoursPerWeek < 0 || req.WorkHoursPerWeek > 60 {
+		return companyValidationError(c, "work_hours_per_week", "Las horas semanales deben estar entre 1 y 60")
+	}
+
+	registered, err := h.adminService.IsEmailRegistered(req.AdminUser.Email)
+	if err != nil {
+		c.Logger().Errorf("CreateCompany email validation error: %v", err)
+		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "No se pudo validar el correo del administrador"})
+	}
+	if registered {
+		return c.JSON(http.StatusConflict, map[string]string{"message": "El correo del administrador ya está registrado", "field": "admin_user.email"})
 	}
 
 	company, err := h.adminService.CreateCompany(&req)
 	if err != nil {
+		if errors.Is(err, services.ErrAdminEmailExists) {
+			return c.JSON(http.StatusConflict, map[string]string{"message": "El correo del administrador ya está registrado", "field": "admin_user.email"})
+		}
 		c.Logger().Errorf("CreateCompany error: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "No se pudo crear la empresa"})
 	}
 
 	return c.JSON(http.StatusCreated, company)
@@ -71,18 +140,34 @@ func (h *AdminHandler) CreateCompany(c echo.Context) error {
 func (h *AdminHandler) UpdateCompany(c echo.Context) error {
 	companyID := c.Param("id")
 	if companyID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "company id is required")
+		return companyValidationError(c, "company_id", "El ID de la empresa es obligatorio")
 	}
 
 	var req models.CreateCompanyRequest
 	if err := c.Bind(&req); err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request body"})
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	req.Branch.Name = strings.TrimSpace(req.Branch.Name)
+	req.Branch.Address = strings.TrimSpace(req.Branch.Address)
+	if req.Name == "" {
+		return companyValidationError(c, "name", "El nombre de la empresa es obligatorio")
+	}
+	if err := validateCompanyTimes(c, &req); err != nil {
+		return err
+	}
+	if req.WorkHoursPerWeek == 0 {
+		req.WorkHoursPerWeek = 42
+	}
+	if req.WorkHoursPerWeek < 0 || req.WorkHoursPerWeek > 60 {
+		return companyValidationError(c, "work_hours_per_week", "Las horas semanales deben estar entre 1 y 60")
 	}
 
 	company, err := h.adminService.UpdateCompany(companyID, &req)
 	if err != nil {
 		c.Logger().Errorf("UpdateCompany error: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update company")
+		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "No se pudo actualizar la empresa"})
 	}
 
 	return c.JSON(http.StatusOK, company)
