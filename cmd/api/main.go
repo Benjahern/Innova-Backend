@@ -72,6 +72,13 @@ func main() {
 	weeklyScheduleRepo := repository.NewWeeklyScheduleRepository(database)
 	planningRepo := repository.NewPlanningRepository(database)
 
+	// Seed the initial super-admin from INITIAL_ADMIN_PASSWORD. No default
+	// password is used: if admin_users is empty and the variable isn't set,
+	// startup fails here instead of the app coming up without a way in.
+	if err := seedInitialSuperAdmin(adminUserRepo); err != nil {
+		log.Fatalf("Failed to seed initial super-admin: %v", err)
+	}
+
 	// Initialize services
 	authService := services.NewAuthService(userRepo, refreshTokenRepo, cfg)
 	planningService := services.NewPlanningService(planningRepo)

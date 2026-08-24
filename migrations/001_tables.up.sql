@@ -304,13 +304,7 @@ CREATE TRIGGER trg_attendance_after_insert_arrears
 -- Create index on companies.name for case-insensitive search
 CREATE INDEX idx_companies_name ON companies(name);
 
--- Seed data: super-admin user (password: 2605admin)
-INSERT INTO admin_users (admin_id, email, password, name, created_at, updated_at)
-VALUES (
-    '550e8400-e29b-41d4-a716-446655440003',
-    'admin@turno.cl',
-    '$2a$10$8mJubwXdec5BAyZZ6ywo8u7W6qy6OT7d7J9XqqdxfWMx3aaAwiMTO',
-    'Administrador',
-    NOW(),
-    NOW()
-) ON CONFLICT (admin_id) DO NOTHING;
+-- The initial super-admin is NOT seeded here. A fixed password (or its hash)
+-- has no business living in a versioned migration file. It is created at
+-- application bootstrap instead, from INITIAL_ADMIN_PASSWORD, only if
+-- admin_users is still empty. See cmd/api/seed.go.
